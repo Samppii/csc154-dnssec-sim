@@ -1,0 +1,13 @@
+# NEVER commit keys or passwords (spec requirement)
+keys/
+*.pem
+*.key
+.env
+# python
+.venv/
+venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+# os
+.DS_Store
