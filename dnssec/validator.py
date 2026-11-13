@@ -17,7 +17,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from cryptography.exceptions import InvalidSignature
+from cryptography.exceptions import InvalidSignature, UnsupportedAlgorithm
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 
@@ -213,7 +213,7 @@ def validate_response(response, query: dict, trust_anchor: str, now: int | None 
         try:
             public_key = serialization.load_pem_public_key(pem.encode("utf-8"))
             fingerprint = public_key_id(public_key)
-        except (ValueError, TypeError):
+        except (ValueError, TypeError, UnsupportedAlgorithm):
             public_key = None
     if not check("trust anchor",
                  fingerprint is not None and hmac.compare_digest(fingerprint, anchor),

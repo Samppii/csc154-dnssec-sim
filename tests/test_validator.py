@@ -226,6 +226,18 @@ def test_relabelled_record_type_fails_signature(server_key, trust_anchor):
     assert_rejected(validate_response(forged, aaaa_query, trust_anchor, now=NOW), "invalid signature")
 
 
+def test_unsupported_curve_in_dnskey_is_rejected_without_crashing(response, query, trust_anchor, server_key):
+    """A well-formed SPKI naming a curve the library does not support must be rejected, not crash."""
+    from cryptography.hazmat.primitives import serialization
+    der = server_key.public_key().public_bytes(serialization.Encoding.DER,
+                                               serialization.PublicFormat.SubjectPublicKeyInfo)
+    p256_oid, unknown_curve_oid = bytes.fromhex("2a8648ce3d030107"), bytes.fromhex("2a8648ce3d030109")
+    bad = der.replace(p256_oid, unknown_curve_oid)
+    response["dnskey"]["public_key_pem"] = (
+        "-----BEGIN PUBLIC KEY-----\n" + base64.encodebytes(bad).decode() + "-----END PUBLIC KEY-----\n")
+    assert_rejected(validate_response(response, query, trust_anchor, now=NOW), "untrusted key")
+
+
 def test_response_signed_for_a_different_trust_anchor_is_rejected(response, query, attacker_key):
     other_anchor = public_key_id(attacker_key.public_key())
     assert_rejected(validate_response(response, query, other_anchor, now=NOW), "untrusted key")
