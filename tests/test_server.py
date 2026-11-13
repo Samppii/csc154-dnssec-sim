@@ -204,3 +204,30 @@ def test_setup_logging_writes_server_log(tmp_path):
         log.removeHandler(handler)
         handler.close()
     assert isinstance(log, logging.Logger)
+
+
+# --------------------------------------------------------------------------- #
+# Hardening found in review
+# --------------------------------------------------------------------------- #
+def test_deeply_nested_json_is_formerr(running_server):
+    body = b"[" * 60000
+    assert_error(raw_exchange(running_server, len(body).to_bytes(4, "big") + body), "FORMERR")
+
+
+def test_huge_field_still_gets_a_reply(running_server):
+    import json
+    from dnssec.protocol import MAX_MESSAGE
+    query = make_query("a" * 65350)
+    assert len(json.dumps(query)) < MAX_MESSAGE  # the query fits; echoing it back in a response would not
+    assert_error(ask(running_server, query), "FORMERR")
+
+
+def test_validity_must_be_positive(monkeypatch):
+    import server
+
+    def must_not_start(*args, **kwargs):
+        raise AssertionError("server started despite --validity 0")
+
+    monkeypatch.setattr(server.keys, "load_or_create", must_not_start)
+    with pytest.raises(SystemExit):
+        server.main(["--validity", "0"])

@@ -100,7 +100,7 @@ class DNSHandler(socketserver.BaseRequestHandler):
         peer = "%s:%s" % self.client_address[:2]
         try:
             query = recv_msg(self.request)
-        except ValueError:  # framed fine, but the body is not JSON
+        except (ValueError, RecursionError):  # framed fine, but not JSON (or nested too deep to parse)
             log.info("[QUERY]    %s <invalid JSON>", peer)
             self._send(error_response(None, "FORMERR", "message is not valid JSON"))
             return
@@ -115,6 +115,15 @@ class DNSHandler(socketserver.BaseRequestHandler):
         self._send(self.server.respond(query))
 
     def _send(self, response: dict):
+        try:
+            send_msg(self.request, response)
+        except ProtocolError:
+            # Echoing the client's fields made the reply too big for one frame.
+            response = error_response(None, "FORMERR", "query fields too large to echo back")
+            send_msg(self.request, response)
+        except OSError as exc:  # client already hung up
+            log.info("[DROP]     txid=%s %s", _clean(response["transaction_id"]), _clean(exc))
+            return
         txid, status = _clean(response["transaction_id"]), response["status"]
         if status == "SUCCESS":
             rrsig = response["rrsig"]
@@ -122,7 +131,6 @@ class DNSHandler(socketserver.BaseRequestHandler):
                      response["answer"]["address"], rrsig["key_id"][:8], rrsig["signature"][:12])
         else:
             log.info("[RESPONSE] txid=%s %s %s", txid, status, response["error"])
-        send_msg(self.request, response)
 
 
 def _clean(value, limit: int = 80) -> str:
@@ -161,11 +169,19 @@ def startup_banner(host: str, port: int, key_id: str, validity: int) -> str:
     ])
 
 
+def _positive_int(text: str) -> int:
+    value = int(text)
+    if value <= 0:
+        raise argparse.ArgumentTypeError("must be a positive number of seconds")
+    return value
+
+
 def main(argv=None) -> None:
     parser = argparse.ArgumentParser(description="Signed DNS server")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8053)
-    parser.add_argument("--validity", type=int, default=DEFAULT_VALIDITY, help="signature lifetime in seconds")
+    parser.add_argument("--validity", type=_positive_int, default=DEFAULT_VALIDITY,
+                        help="signature lifetime in seconds")
     args = parser.parse_args(argv)
 
     private_key = keys.load_or_create(password=os.environ.get(keys.PASSWORD_ENV) or None)
