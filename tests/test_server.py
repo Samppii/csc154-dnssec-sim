@@ -123,3 +123,24 @@ def test_internal_error_is_servfail_and_server_survives(running_server, trust_an
     running_server.private_key = good_key
     query = make_query("www.example.com")
     assert validate_response(ask(running_server, query), query, trust_anchor).ok
+
+
+def test_trickling_client_is_cut_off_at_the_total_deadline(running_server, monkeypatch):
+    import time
+    import server
+    monkeypatch.setattr(server, "CONNECTION_TIMEOUT", 0.5)
+    with socket.create_connection(running_server.server_address, timeout=5) as sock:
+        sock.sendall(b"\x00\x00\x01\x00")  # promises 256 bytes
+        start = time.monotonic()
+        try:
+            while time.monotonic() - start < 3:
+                sock.sendall(b" ")  # one byte at a time, each well inside a per-recv timeout
+                time.sleep(0.1)
+        except OSError:
+            pass
+        sock.settimeout(1)
+        try:
+            closed = sock.recv(1) == b""
+        except OSError:
+            closed = True
+        assert closed and time.monotonic() - start < 2

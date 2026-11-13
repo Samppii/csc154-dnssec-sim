@@ -6,14 +6,16 @@ from __future__ import annotations
 
 import argparse
 import os
+import socket
 import socketserver
+import threading
 
 from dnssec import keys
 from dnssec.protocol import ProtocolError, error_response, recv_msg, send_msg, success_response
 from dnssec.signer import DEFAULT_VALIDITY, sign_record
 from dnssec.zone import load_zone, lookup
 
-CONNECTION_TIMEOUT = 10  # seconds a client may sit idle before we drop it
+CONNECTION_TIMEOUT = 10  # total seconds a connection may stay open (stops slow-trickle clients)
 ERRORS = {
     "NXDOMAIN": "name does not exist in zone",
     "NOTIMP": "only A records are supported",
@@ -34,6 +36,7 @@ def query_problem(query) -> str | None:
     return None
 
 
+# Limit: no cap on concurrent threads; fine for a localhost demo, add a BoundedSemaphore in process_request if exposed.
 class DNSServer(socketserver.ThreadingTCPServer):
     daemon_threads = True
     allow_reuse_address = True
@@ -68,7 +71,23 @@ class DNSHandler(socketserver.BaseRequestHandler):
     """One thread per connection: one query in, one response out, then close."""
 
     def handle(self):
+        # A per-recv timeout alone lets a client trickle one byte at a time forever,
+        # so also hang up when the whole connection runs past the deadline.
         self.request.settimeout(CONNECTION_TIMEOUT)
+        deadline = threading.Timer(CONNECTION_TIMEOUT, self._hang_up)
+        deadline.start()
+        try:
+            self._exchange()
+        finally:
+            deadline.cancel()
+
+    def _hang_up(self):
+        try:
+            self.request.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+
+    def _exchange(self):
         try:
             query = recv_msg(self.request)
         except ValueError:  # framed fine, but the body is not JSON
