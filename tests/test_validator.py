@@ -6,6 +6,7 @@ plus the transaction ID / nonce / question checks the client will rely on.
 """
 import base64
 import copy
+import json
 
 import pytest
 
@@ -103,6 +104,14 @@ def key_id_changed(r, keys):
     r["rrsig"]["key_id"] = public_key_id(keys["attacker"].public_key())
 
 
+def key_id_non_ascii(r, keys):
+    r["rrsig"]["key_id"] = "\u00e9" * 64
+
+
+def key_id_lone_surrogate(r, keys):
+    r["rrsig"]["key_id"] = json.loads('"\\ud800"')  # valid JSON, not encodable as UTF-8
+
+
 def missing_signature(r, keys):
     del r["rrsig"]["signature"]
 
@@ -169,6 +178,8 @@ TAMPER_CASES = [
     (signed_with_wrong_key, "invalid signature"),
     (key_substitution, "untrusted key"),
     (key_id_changed, "key ID mismatch"),
+    (key_id_non_ascii, "key ID mismatch"),
+    (key_id_lone_surrogate, "key ID mismatch"),
     (missing_signature, "unsigned response rejected"),
     (empty_signature, "unsigned response rejected"),
     (missing_rrsig, "unsigned response rejected"),

@@ -224,7 +224,10 @@ def validate_response(response, query: dict, trust_anchor: str, now: int | None 
     # 9. the signature claims to be made by that same key
     key_id = rrsig.get("key_id")
     if not check("key id",
-                 isinstance(key_id, str) and hmac.compare_digest(key_id.strip().lower(), anchor),
+                 isinstance(key_id, str)
+                 # compare bytes: compare_digest raises TypeError on non-ASCII str, and
+                 # "replace" keeps lone surrogates from raising UnicodeEncodeError
+                 and hmac.compare_digest(key_id.strip().lower().encode("utf-8", "replace"), anchor.encode("ascii")),
                  "key ID matches trust anchor", "key ID mismatch"):
         return result
 
