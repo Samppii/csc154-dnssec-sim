@@ -13,7 +13,7 @@ from server import DNSServer
 @pytest.fixture
 def running_server(server_key):
     srv = DNSServer(("127.0.0.1", 0), load_zone(), server_key, validity=300)
-    thread = threading.Thread(target=srv.serve_forever, daemon=True)
+    thread = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
     thread.start()
     yield srv
     srv.shutdown()
@@ -56,3 +56,70 @@ def test_slow_client_does_not_block_others(running_server, trust_anchor):
     with socket.create_connection(running_server.server_address):  # connects, says nothing
         query = make_query("www.example.com")
         assert validate_response(ask(running_server, query), query, trust_anchor).ok
+
+
+# --------------------------------------------------------------------------- #
+# Error responses (#12)
+# --------------------------------------------------------------------------- #
+def assert_error(response, status):
+    assert response["type"] == "DNS_RESPONSE" and response["status"] == status
+    assert isinstance(response["error"], str) and response["error"]
+    assert not {"answer", "rrsig", "dnskey"} & set(response)
+
+
+def test_unknown_name_is_nxdomain(running_server, trust_anchor):
+    query = make_query("nope.example.com")
+    response = ask(running_server, query)
+    assert_error(response, "NXDOMAIN")
+    assert response["error"] == "name does not exist in zone"
+    result = validate_response(response, query, trust_anchor)
+    assert result.status == "NXDOMAIN" and result.address is None
+
+
+@pytest.mark.parametrize("record_type", ["AAAA", "MX"])
+def test_unsupported_type_is_notimp(running_server, record_type):
+    assert_error(ask(running_server, make_query("www.example.com", record_type)), "NOTIMP")
+
+
+@pytest.mark.parametrize("bad", [
+    [],
+    "DNS_QUERY",
+    {"type": "DNS_QUERY", "transaction_id": "ab", "nonce": "n", "record_type": "A"},
+    {"type": "DNS_QUERY", "transaction_id": "ab", "nonce": "n", "name": "www.example.com"},
+    {"type": "DNS_QUERY", "transaction_id": "ab", "nonce": "n", "name": 5, "record_type": "A"},
+    {"type": "DNS_QUERY", "transaction_id": "ab", "nonce": "n", "name": "", "record_type": "A"},
+    {"type": "DNS_QUERY", "nonce": "n", "name": "www.example.com", "record_type": "A"},
+    {"type": "DNS_QUERY", "transaction_id": "ab", "name": "www.example.com", "record_type": "A"},
+    {"type": "HELLO", "transaction_id": "ab", "nonce": "n", "name": "www.example.com", "record_type": "A"},
+])
+def test_malformed_query_is_formerr(running_server, bad):
+    assert_error(ask(running_server, bad), "FORMERR")
+
+
+def test_formerr_still_echoes_ids(running_server):
+    response = ask(running_server, {"type": "DNS_QUERY", "transaction_id": "ab", "nonce": "n"})
+    assert_error(response, "FORMERR")
+    assert (response["transaction_id"], response["nonce"]) == ("ab", "n")
+
+
+def raw_exchange(srv, frame):
+    with socket.create_connection(srv.server_address, timeout=5) as sock:
+        sock.sendall(frame)
+        return recv_msg(sock)
+
+
+def test_bad_json_is_formerr(running_server):
+    assert_error(raw_exchange(running_server, b"\x00\x00\x00\x05{nope"), "FORMERR")
+
+
+def test_oversized_frame_closes_without_reply(running_server):
+    assert raw_exchange(running_server, b"\xff\xff\xff\xff") is None
+
+
+def test_internal_error_is_servfail_and_server_survives(running_server, trust_anchor):
+    good_key = running_server.private_key
+    running_server.private_key = None  # signing now blows up
+    assert_error(ask(running_server, make_query("www.example.com")), "SERVFAIL")
+    running_server.private_key = good_key
+    query = make_query("www.example.com")
+    assert validate_response(ask(running_server, query), query, trust_anchor).ok
