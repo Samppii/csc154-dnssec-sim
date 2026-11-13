@@ -144,3 +144,63 @@ def test_trickling_client_is_cut_off_at_the_total_deadline(running_server, monke
         except OSError:
             closed = True
         assert closed and time.monotonic() - start < 2
+
+
+# --------------------------------------------------------------------------- #
+# Logging and startup banner (#13)
+# --------------------------------------------------------------------------- #
+def test_query_and_response_are_logged(running_server, caplog):
+    caplog.set_level("INFO", logger="dnssec.server")
+    query = make_query("www.example.com")
+    ask(running_server, query)
+    text = caplog.text
+    assert f"[QUERY]    127.0.0.1:" in text and f"txid={query['transaction_id']} www.example.com A" in text
+    assert f"[RESPONSE] txid={query['transaction_id']} SUCCESS 192.168.1.10 key_id={running_server.key_id[:8]}" in text
+    assert "sig=" in text and "(trunc)" in text
+
+
+def test_errors_are_logged(running_server, caplog):
+    caplog.set_level("INFO", logger="dnssec.server")
+    ask(running_server, make_query("nope.example.com"))
+    raw_exchange(running_server, b"\x00\x00\x00\x05{nope")
+    assert "NXDOMAIN" in caplog.text and "FORMERR" in caplog.text
+
+
+def test_log_lines_cannot_be_forged_with_newlines(running_server, caplog):
+    caplog.set_level("INFO", logger="dnssec.server")
+    ask(running_server, make_query("x\n[RESPONSE] txid=fake SUCCESS 6.6.6.6"))
+    assert not any(line.startswith("[RESPONSE] txid=fake") for line in caplog.text.splitlines())
+
+
+def test_private_key_is_never_logged(running_server, caplog):
+    caplog.set_level("DEBUG")
+    ask(running_server, make_query("www.example.com"))
+    running_server.private_key, key = None, running_server.private_key
+    ask(running_server, make_query("www.example.com"))  # SERVFAIL path
+    running_server.private_key = key
+    assert "PRIVATE KEY" not in caplog.text
+
+
+def test_startup_banner_lists_signed_and_routing_fields(running_server):
+    from server import startup_banner
+    banner = startup_banner("127.0.0.1", 8053, running_server.key_id, 300)
+    assert "127.0.0.1:8053" in banner and running_server.key_id in banner
+    assert "ECDSA-P256-SHA256" in banner
+    for field in ["answer.address", "rrsig.key_id", "rrsig.inception", "transaction_id", "nonce",
+                  "dnskey.public_key_pem"]:
+        assert field in banner
+    assert "SIGNED" in banner and "ROUTING" in banner
+
+
+def test_setup_logging_writes_server_log(tmp_path):
+    import logging
+    from server import setup_logging
+    log = setup_logging(tmp_path / "server.log")
+    log.info("[QUERY]    hello")
+    for handler in log.handlers:
+        handler.flush()
+    assert "[QUERY]    hello" in (tmp_path / "server.log").read_text()
+    for handler in list(log.handlers):
+        log.removeHandler(handler)
+        handler.close()
+    assert isinstance(log, logging.Logger)

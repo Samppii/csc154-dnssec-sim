@@ -5,15 +5,22 @@
 from __future__ import annotations
 
 import argparse
+import logging
 import os
 import socket
 import socketserver
+import sys
 import threading
+from pathlib import Path
 
 from dnssec import keys
 from dnssec.protocol import ProtocolError, error_response, recv_msg, send_msg, success_response
 from dnssec.signer import DEFAULT_VALIDITY, sign_record
+from dnssec.validator import ALGORITHM
 from dnssec.zone import load_zone, lookup
+
+log = logging.getLogger("dnssec.server")
+LOG_FILE = Path(__file__).resolve().parent / "server.log"
 
 CONNECTION_TIMEOUT = 10  # total seconds a connection may stay open (stops slow-trickle clients)
 ERRORS = {
@@ -56,7 +63,9 @@ class DNSServer(socketserver.ThreadingTCPServer):
             return error_response(query, "FORMERR", problem)
         try:
             return self.answer(query)
-        except Exception:
+        except Exception as exc:
+            # Type only: a traceback or message could echo key material.
+            log.error("[ERROR]    SERVFAIL caused by %s", type(exc).__name__)
             return error_response(query, "SERVFAIL", "internal server error")
 
     def answer(self, query) -> dict:
@@ -88,16 +97,68 @@ class DNSHandler(socketserver.BaseRequestHandler):
             pass
 
     def _exchange(self):
+        peer = "%s:%s" % self.client_address[:2]
         try:
             query = recv_msg(self.request)
         except ValueError:  # framed fine, but the body is not JSON
-            send_msg(self.request, error_response(None, "FORMERR", "message is not valid JSON"))
+            log.info("[QUERY]    %s <invalid JSON>", peer)
+            self._send(error_response(None, "FORMERR", "message is not valid JSON"))
             return
-        except (ProtocolError, OSError):  # oversized, truncated or timed out: just close
+        except (ProtocolError, OSError) as exc:  # oversized, truncated or timed out: just close
+            log.info("[DROP]     %s %s", peer, _clean(exc))
             return
         if query is None:
             return
-        send_msg(self.request, self.server.respond(query))
+        q = query if isinstance(query, dict) else {}
+        log.info("[QUERY]    %s txid=%s %s %s", peer, _clean(q.get("transaction_id")),
+                 _clean(q.get("name")), _clean(q.get("record_type")))
+        self._send(self.server.respond(query))
+
+    def _send(self, response: dict):
+        txid, status = _clean(response["transaction_id"]), response["status"]
+        if status == "SUCCESS":
+            rrsig = response["rrsig"]
+            log.info("[RESPONSE] txid=%s SUCCESS %s key_id=%s... sig=%s...(trunc)", txid,
+                     response["answer"]["address"], rrsig["key_id"][:8], rrsig["signature"][:12])
+        else:
+            log.info("[RESPONSE] txid=%s %s %s", txid, status, response["error"])
+        send_msg(self.request, response)
+
+
+def _clean(value, limit: int = 80) -> str:
+    """Make an untrusted value safe for one log line (no newlines or escapes)."""
+    return str(value).encode("unicode_escape").decode("ascii")[:limit]
+
+
+def setup_logging(path=LOG_FILE) -> logging.Logger:
+    """Log to stdout and to server.log, message only, as in docs/DESIGN.md 5."""
+    log.setLevel(logging.INFO)
+    for handler in (logging.StreamHandler(sys.stdout), logging.FileHandler(path, encoding="utf-8")):
+        handler.setFormatter(logging.Formatter("%(message)s"))
+        log.addHandler(handler)
+    return log
+
+
+def startup_banner(host: str, port: int, key_id: str, validity: int) -> str:
+    return "\n".join([
+        f"DNS server listening on {host}:{port}",
+        f"  algorithm : {ALGORITHM}",
+        f"  key_id    : {key_id}",
+        f"  validity  : {validity} s per signature",
+        "",
+        "  Field                                   | Signed? | Why",
+        "  ----------------------------------------|---------|-------------------------------------------",
+        "  answer.name, answer.record_type         | SIGNED  | the DNS data",
+        "  answer.address, answer.ttl              | SIGNED  | the DNS data",
+        "  rrsig.inception, rrsig.expiration       | SIGNED  | an old signature cannot be extended",
+        "  rrsig.key_id                            | SIGNED  | binds the signature to one key",
+        "  rrsig.signature                         | n/a     | it is the signature",
+        "  dnskey.public_key_pem                   | ROUTING | checked against the client trust anchor",
+        "  type, transaction_id, nonce             | ROUTING | matched by equality with the query",
+        "  status, question                        | ROUTING | matched by equality with the query",
+        "",
+        "  signed bytes: owner|type|rdata|ttl|inception|expiration|key_id",
+    ])
 
 
 def main(argv=None) -> None:
@@ -108,8 +169,9 @@ def main(argv=None) -> None:
     args = parser.parse_args(argv)
 
     private_key = keys.load_or_create(password=os.environ.get(keys.PASSWORD_ENV) or None)
+    setup_logging()
     with DNSServer((args.host, args.port), load_zone(), private_key, args.validity) as srv:
-        print(f"listening on {args.host}:{args.port}  key_id={srv.key_id}")
+        log.info(startup_banner(args.host, args.port, srv.key_id, args.validity))
         try:
             srv.serve_forever()
         except KeyboardInterrupt:
