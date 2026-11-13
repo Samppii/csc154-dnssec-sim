@@ -1,0 +1,6 @@
+{
+  "records": [
+    {"name": "www.example.com", "record_type": "A", "address": "192.168.1.10", "ttl": 300},
+    {"name": "mail.example.com", "record_type": "A", "address": "192.168.1.20", "ttl": 300}
+  ]
+}
