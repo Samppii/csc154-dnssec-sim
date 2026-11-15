@@ -47,11 +47,12 @@ def generate(keys_dir: Path, anchor_path: Path, password: str | None):
         format=serialization.PrivateFormat.PKCS8,
         encryption_algorithm=_encryption(password),
     )
-    # Owner-only from the moment the file exists.
-    fd = os.open(private_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    # Owner-only from the moment the file exists. O_CREAT keeps the mode of an existing
+    # file, so remove any old one (--force) and create a fresh file with O_EXCL.
+    private_path.unlink(missing_ok=True)
+    fd = os.open(private_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(fd, "wb") as f:
         f.write(private_bytes)
-    os.chmod(private_path, 0o600)
     (keys_dir / "zsk_public.pem").write_text(public_pem(private_key.public_key()), encoding="ascii")
     write_trust_anchor(private_key.public_key(), anchor_path)
     return private_key

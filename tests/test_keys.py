@@ -63,3 +63,21 @@ def test_cli_force_makes_a_new_key(tmp_path, monkeypatch):
     assert load_trust_anchor(tmp_path / "trust_anchor.txt") == before
     keys.main(["--force"])
     assert load_trust_anchor(tmp_path / "trust_anchor.txt") != before
+
+
+def test_force_over_world_readable_file_is_never_readable_by_others(tmp_path, monkeypatch):
+    keys_dir, anchor = paths(tmp_path)
+    keys_dir.mkdir()
+    old = keys_dir / "zsk_private.pem"
+    old.write_text("old key")
+    old.chmod(0o644)
+    modes = []
+    real_fdopen = keys.os.fdopen
+
+    def spy(fd, *args, **kwargs):  # mode of the file at the moment the key bytes are written
+        modes.append(keys.os.fstat(fd).st_mode & 0o777)
+        return real_fdopen(fd, *args, **kwargs)
+
+    monkeypatch.setattr(keys.os, "fdopen", spy)
+    keys.generate(keys_dir, anchor, password=None)
+    assert modes == [0o600]
