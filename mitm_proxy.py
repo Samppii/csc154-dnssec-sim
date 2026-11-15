@@ -125,7 +125,8 @@ class ProxyHandler(socketserver.BaseRequestHandler):
             response, note = self.server.tamper(response)
             print(f"[MITM] {note}", flush=True)
             send_msg(self.request, response)
-        except (ProtocolError, ValueError, OSError) as exc:
+        # A malformed upstream reply (missing fields, wrong types, absurd nesting) is dropped, not a crash.
+        except (ProtocolError, ValueError, OSError, RecursionError, KeyError, TypeError, IndexError) as exc:
             print(f"[MITM] dropped connection: {type(exc).__name__}", flush=True)
 
 

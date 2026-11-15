@@ -1,11 +1,14 @@
 """Every MITM mode must be caught by Swechha's validator, with the right reason and no address."""
 import copy
+import json
 import socket
+import socketserver
+import struct
 import threading
 
 import pytest
 
-from dnssec.protocol import make_query, recv_msg, send_msg
+from dnssec.protocol import MAX_MESSAGE, make_query, recv_msg, send_msg
 from dnssec.validator import validate_response
 from dnssec.zone import load_zone
 from mitm_proxy import MODES, MITMProxy, Tamperer, parse_upstream
@@ -133,3 +136,42 @@ def test_modify_ip_through_proxy_is_rejected(chain, trust_anchor, capsys):
     result = validate_response(ask(proxy.server_address, query), query, trust_anchor)
     assert not result.ok and "invalid signature" in result.reason
     assert "192.168.1.10 -> 6.6.6.6" in capsys.readouterr().out
+
+
+# --------------------------------------------------------------------------- #
+# A broken upstream must not crash the proxy thread (#19)
+# --------------------------------------------------------------------------- #
+def frame(body: bytes) -> bytes:
+    return struct.pack(">I", len(body)) + body
+
+
+BAD_UPSTREAM_REPLIES = {
+    "success_without_answer": frame(json.dumps({"status": "SUCCESS"}).encode()),
+    "answer_not_an_object": frame(json.dumps({"status": "SUCCESS", "answer": "x", "rrsig": {}}).encode()),
+    "deeply_nested": frame(b"[" * 30_000 + b"]" * 30_000),
+    "not_json": frame(b"\xff\xfe garbage"),
+    "oversized": struct.pack(">I", MAX_MESSAGE + 1),
+}
+
+
+@pytest.mark.parametrize("reply", sorted(BAD_UPSTREAM_REPLIES))
+def test_malformed_upstream_reply_is_dropped_and_logged(reply, monkeypatch, capsys):
+    class BadUpstream(socketserver.BaseRequestHandler):
+        def handle(self):
+            recv_msg(self.request)
+            self.request.sendall(BAD_UPSTREAM_REPLIES[reply])
+
+    crashes = []
+    monkeypatch.setattr(MITMProxy, "handle_error", lambda self, req, addr: crashes.append(addr))
+    upstream = socketserver.TCPServer(("127.0.0.1", 0), BadUpstream)
+    proxy = MITMProxy(("127.0.0.1", 0), upstream.server_address, "modify-ip")
+    for srv in (upstream, proxy):
+        threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
+    try:
+        assert ask(proxy.server_address, make_query("www.example.com")) is None
+    finally:
+        for srv in (proxy, upstream):
+            srv.shutdown()
+            srv.server_close()
+    assert crashes == []
+    assert "[MITM] dropped connection" in capsys.readouterr().out
