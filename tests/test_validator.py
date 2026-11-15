@@ -243,6 +243,29 @@ def test_response_signed_for_a_different_trust_anchor_is_rejected(response, quer
     assert_rejected(validate_response(response, query, other_anchor, now=NOW), "untrusted key")
 
 
+def test_key_id_with_surrounding_whitespace_is_rejected_at_key_id_check(response, query, trust_anchor):
+    """Check 9 and canonical() must treat key_id the same way: no stripping in either."""
+    response["rrsig"]["key_id"] = " " + response["rrsig"]["key_id"]
+    assert_rejected(validate_response(response, query, trust_anchor, now=NOW), "key ID mismatch")
+
+
+def test_uppercase_key_id_is_accepted(response, query, trust_anchor):
+    """Both check 9 and canonical() lowercase key_id, so case alone changes nothing."""
+    response["rrsig"]["key_id"] = response["rrsig"]["key_id"].upper()
+    assert validate_response(response, query, trust_anchor, now=NOW).ok
+
+
+def test_trusted_key_that_is_not_p256_is_rejected(response, query):
+    """If the client is (mis)configured to trust a non-P-256 key, nothing is accepted."""
+    from cryptography.hazmat.primitives.asymmetric import ec
+    p384 = ec.generate_private_key(ec.SECP384R1())
+    p384_id = public_key_id(p384.public_key())
+    response["rrsig"]["key_id"] = p384_id
+    response["dnskey"] = {"key_id": p384_id, "public_key_pem": public_pem(p384)}
+    assert_rejected(validate_response(response, query, p384_id, now=NOW),
+                    "trusted key is not an ECDSA P-256 key")
+
+
 # --------------------------------------------------------------------------- #
 # Validity window (stale / replayed data)
 # --------------------------------------------------------------------------- #
@@ -274,6 +297,12 @@ def test_replayed_old_response_with_fresh_ids_is_rejected_once_stale(server_key,
     assert_rejected(validate_response(old, new_query, trust_anchor, now=NOW), "expired")
 
 
+def test_expiration_before_inception_is_rejected_even_with_valid_signature(server_key, trust_anchor, query):
+    """The server signed a backwards window; the signature is fine but the window is not."""
+    backwards = make_response(server_key, query, validity=-60)
+    assert_rejected(validate_response(backwards, query, trust_anchor, now=NOW), "invalid validity window")
+
+
 # --------------------------------------------------------------------------- #
 # Error responses and malformed input
 # --------------------------------------------------------------------------- #
@@ -290,6 +319,23 @@ def test_error_status_gives_no_address(status, query, trust_anchor):
     result = validate_response(error_response, query, trust_anchor, now=NOW)
     assert_rejected(result, f"server returned {status}")
     assert result.status == status
+
+
+def test_control_characters_in_error_are_stripped(query, trust_anchor):
+    """A malicious server must not be able to inject terminal escapes via `error` or `status`."""
+    error_response = {
+        "type": "DNS_RESPONSE",
+        "transaction_id": query["transaction_id"],
+        "nonce": query["nonce"],
+        "status": "NXDOMAIN\x1b[2J",
+        "question": {"name": query["name"], "record_type": query["record_type"]},
+        "error": "no such name\x1b[31m\r\nFAKE: 6.6.6.6\x07‮",
+    }
+    result = validate_response(error_response, query, trust_anchor, now=NOW)
+    assert_rejected(result, "server returned NXDOMAIN[2J: no such name[31mFAKE: 6.6.6.6")
+    assert result.status == "NXDOMAIN[2J"
+    for text in (result.reason, result.status):
+        assert not any(ch in text for ch in "\x1b\r\n\x07‮")
 
 
 def test_success_status_with_address_but_no_signature_is_rejected(query, trust_anchor):
@@ -317,8 +363,9 @@ def test_section_of_wrong_type_is_rejected_without_crashing(field, response, que
 
 
 def test_invalid_client_trust_anchor_rejects_everything(response, query):
-    assert_rejected(validate_response(response, query, "not-a-fingerprint", now=NOW),
-                    "trust anchor is invalid")
+    result = validate_response(response, query, "not-a-fingerprint", now=NOW)
+    assert_rejected(result, "trust anchor is invalid")
+    assert result.checks[-1].name == "client config"  # not confused with check 8 ("trust anchor")
 
 
 def test_load_trust_anchor(tmp_path, trust_anchor):

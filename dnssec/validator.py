@@ -14,6 +14,7 @@ import hashlib
 import hmac
 import ipaddress
 import time
+import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -125,6 +126,16 @@ def _is_uint(value) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and value >= 0
 
 
+def _printable(text: str) -> str:
+    """Drop control/format characters from server-supplied text before it is shown.
+
+    Removes every Unicode "C*" character (ESC, CR/LF, BEL, bidi overrides, lone
+    surrogates, ...) so a malicious server can't inject terminal escapes or fake
+    extra output lines through `status` or `error`.
+    """
+    return "".join(ch for ch in text if not unicodedata.category(ch).startswith("C"))
+
+
 def validate_response(response, query: dict, trust_anchor: str, now: int | None = None) -> ValidationResult:
     """Validate a DNS_RESPONSE against the query we sent and our trust anchor.
 
@@ -145,7 +156,7 @@ def validate_response(response, query: dict, trust_anchor: str, now: int | None 
     try:
         anchor = normalize_trust_anchor(trust_anchor)
     except ValueError as exc:
-        check("trust anchor", False, "", f"client trust anchor is invalid: {exc}")
+        check("client config", False, "", f"client trust anchor is invalid: {exc}")
         return result
 
     # 1. message type
@@ -177,10 +188,12 @@ def validate_response(response, query: dict, trust_anchor: str, now: int | None 
 
     # 5. status
     status = response.get("status")
-    result.status = status if isinstance(status, str) else None
+    # status and error are unsigned server text: strip control chars before display
+    result.status = _printable(status) if isinstance(status, str) else None
     if status != "SUCCESS":
         error = response.get("error")
-        detail = f": {error}" if isinstance(error, str) and error else ""
+        error = _printable(error) if isinstance(error, str) else ""
+        detail = f": {error}" if error else ""
         check("status", False, "", f"server returned {result.status or 'an invalid status'}{detail}")
         return result
     check("status", True, "status is SUCCESS", "")
@@ -225,9 +238,10 @@ def validate_response(response, query: dict, trust_anchor: str, now: int | None 
     key_id = rrsig.get("key_id")
     if not check("key id",
                  isinstance(key_id, str)
+                 # lowercase only, no strip: must match what canonical() signs.
                  # compare bytes: compare_digest raises TypeError on non-ASCII str, and
                  # "replace" keeps lone surrogates from raising UnicodeEncodeError
-                 and hmac.compare_digest(key_id.strip().lower().encode("utf-8", "replace"), anchor.encode("ascii")),
+                 and hmac.compare_digest(key_id.lower().encode("utf-8", "replace"), anchor.encode("ascii")),
                  "key ID matches trust anchor", "key ID mismatch"):
         return result
 

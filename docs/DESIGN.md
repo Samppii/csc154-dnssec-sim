@@ -110,7 +110,7 @@ That covers everything the spec requires (owner, type, rdata) plus the key ident
 | `FORMERR` | missing/invalid fields, bad JSON | `FORMERR: <error>`, no IP |
 | `SERVFAIL` | unexpected server exception | `SERVFAIL`, no IP |
 
-Error responses are unsigned. That's safe because they never carry an address and the client never invents one. (Real DNSSEC signs denials with NSEC, which is out of scope.)
+Error responses are unsigned. That's safe because they never carry an address and the client never invents one. (Real DNSSEC signs denials with NSEC, which is out of scope.) Because `status` and `error` are unsigned server text, the validator strips control characters from them before they reach any message the client prints, so a malicious server can't inject terminal escapes.
 
 ## 5. Server behavior
 
