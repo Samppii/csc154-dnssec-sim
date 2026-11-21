@@ -1,3 +1,4 @@
+"""The live server over real sockets: answers, errors, logging and hardening."""
 import socket
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -12,6 +13,7 @@ from server import DNSServer
 
 @pytest.fixture
 def running_server(server_key):
+    """A real DNSServer on a free port, in a background thread."""
     srv = DNSServer(("127.0.0.1", 0), load_zone(), server_key, validity=300)
     thread = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
     thread.start()
@@ -21,6 +23,7 @@ def running_server(server_key):
 
 
 def ask(srv, query):
+    """Send one query to the server and return its reply."""
     with socket.create_connection(srv.server_address, timeout=5) as sock:
         send_msg(sock, query)
         return recv_msg(sock)
@@ -62,6 +65,7 @@ def test_slow_client_does_not_block_others(running_server, trust_anchor):
 # Error responses (#12)
 # --------------------------------------------------------------------------- #
 def assert_error(response, status):
+    """Check an unsigned error response with the given status."""
     assert response["type"] == "DNS_RESPONSE" and response["status"] == status
     assert isinstance(response["error"], str) and response["error"]
     assert not {"answer", "rrsig", "dnskey"} & set(response)
@@ -103,6 +107,7 @@ def test_formerr_still_echoes_ids(running_server):
 
 
 def raw_exchange(srv, frame):
+    """Send raw bytes to the server and return its reply, or None if it hung up."""
     with socket.create_connection(srv.server_address, timeout=5) as sock:
         sock.sendall(frame)
         return recv_msg(sock)
@@ -154,7 +159,7 @@ def test_query_and_response_are_logged(running_server, caplog):
     query = make_query("www.example.com")
     ask(running_server, query)
     text = caplog.text
-    assert f"[QUERY]    127.0.0.1:" in text and f"txid={query['transaction_id']} www.example.com A" in text
+    assert "[QUERY]    127.0.0.1:" in text and f"txid={query['transaction_id']} www.example.com A" in text
     assert f"[RESPONSE] txid={query['transaction_id']} SUCCESS 192.168.1.10 key_id={running_server.key_id[:8]}" in text
     assert "sig=" in text and "(trunc)" in text
 

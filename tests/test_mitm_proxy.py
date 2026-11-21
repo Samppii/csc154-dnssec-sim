@@ -27,10 +27,12 @@ EXPECTED = {
 
 @pytest.fixture
 def dns(server_key):
+    """A DNSServer that is bound but not serving; tests call respond() directly."""
     return DNSServer(("127.0.0.1", 0), load_zone(), server_key, validity=300)
 
 
 def exchange(dns, name="www.example.com"):
+    """A fresh query and the server's untampered response to it."""
     query = make_query(name)
     return query, dns.respond(query)
 
@@ -103,6 +105,7 @@ def test_parse_upstream(text, expected):
 # --------------------------------------------------------------------------- #
 @pytest.fixture
 def chain(dns):
+    """Start dns, then return a function that starts a proxy in front of it."""
     started = []
 
     def run(srv):
@@ -118,6 +121,7 @@ def chain(dns):
 
 
 def ask(address, query):
+    """Send one query to address and return the reply."""
     with socket.create_connection(address, timeout=5) as sock:
         send_msg(sock, query)
         return recv_msg(sock)
@@ -142,6 +146,7 @@ def test_modify_ip_through_proxy_is_rejected(chain, trust_anchor, capsys):
 # A broken upstream must not crash the proxy thread (#19)
 # --------------------------------------------------------------------------- #
 def frame(body: bytes) -> bytes:
+    """Wrap body in a 4-byte length prefix."""
     return struct.pack(">I", len(body)) + body
 
 

@@ -1,3 +1,4 @@
+"""Key generation, loading, file permissions and the keys CLI."""
 from cryptography.hazmat.primitives import serialization
 
 from dnssec import keys
@@ -5,6 +6,7 @@ from dnssec.validator import load_trust_anchor, public_key_id
 
 
 def paths(tmp_path):
+    """Key directory and trust anchor path inside tmp_path."""
     return tmp_path / "keys", tmp_path / "client_config" / "trust_anchor.txt"
 
 

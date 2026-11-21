@@ -14,6 +14,7 @@ class ProtocolError(Exception):
 
 
 def send_msg(sock, obj) -> None:
+    """Send obj as one length-prefixed JSON frame. Raises ProtocolError if it is too large."""
     data = json.dumps(obj).encode("utf-8")
     if len(data) > MAX_MESSAGE:
         raise ProtocolError(f"message is {len(data)} bytes, max is {MAX_MESSAGE}")
@@ -54,6 +55,7 @@ def recv_msg(sock):
 # Message builders
 # --------------------------------------------------------------------------- #
 def make_query(name: str, record_type: str = "A") -> dict:
+    """Build a DNS_QUERY with a fresh random transaction_id and nonce."""
     return {
         "type": "DNS_QUERY",
         "transaction_id": secrets.token_hex(4),
@@ -75,6 +77,7 @@ def _header(query, status: str) -> dict:
 
 
 def success_response(query: dict, answer: dict, rrsig: dict, dnskey: dict) -> dict:
+    """Signed SUCCESS response that echoes the query's ids and question."""
     return {**_header(query, "SUCCESS"), "answer": answer, "rrsig": rrsig, "dnskey": dnskey}
 
 

@@ -25,6 +25,7 @@ PASSWORD_ENV = "DNSSEC_KEY_PASSWORD"
 
 
 def public_pem(public_key) -> str:
+    """Return the public key as a SubjectPublicKeyInfo PEM string."""
     return public_key.public_bytes(
         encoding=serialization.Encoding.PEM,
         format=serialization.PublicFormat.SubjectPublicKeyInfo,
@@ -59,6 +60,7 @@ def generate(keys_dir: Path, anchor_path: Path, password: str | None):
 
 
 def write_trust_anchor(public_key, anchor_path: Path) -> str:
+    """Write the key ID of public_key to anchor_path and return it."""
     anchor_path.parent.mkdir(parents=True, exist_ok=True)
     anchor = key_id(public_key)
     anchor_path.write_text(anchor + "\n", encoding="ascii")
@@ -66,6 +68,7 @@ def write_trust_anchor(public_key, anchor_path: Path) -> str:
 
 
 def load(keys_dir: Path, password: str | None):
+    """Load keys_dir/zsk_private.pem. Exits with a short message if the password is wrong."""
     data = (keys_dir / "zsk_private.pem").read_bytes()
     pw = password.encode("utf-8") if password else None
     try:
@@ -87,6 +90,7 @@ def load_or_create(keys_dir: Path = None, anchor_path: Path = None, password: st
 
 
 def main(argv=None) -> None:
+    """CLI entry point: create or load the key, then print the file paths and key ID."""
     parser = argparse.ArgumentParser(description="Create the zone signing key and the client trust anchor.")
     parser.add_argument("--force", action="store_true", help="replace any existing key pair")
     args = parser.parse_args(argv)

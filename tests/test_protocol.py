@@ -1,3 +1,4 @@
+"""Length-prefixed JSON framing and the message builders."""
 import socket
 import struct
 import threading
@@ -11,6 +12,7 @@ from dnssec.protocol import (
 
 @pytest.fixture
 def pair():
+    """A connected socket pair, closed after the test."""
     a, b = socket.socketpair()
     yield a, b
     a.close()

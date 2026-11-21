@@ -1,3 +1,4 @@
+"""Zone loading, validation and lookup against zone.json."""
 import json
 
 import pytest
@@ -7,6 +8,7 @@ from dnssec.zone import ZONE_FILE, load_zone, lookup
 
 @pytest.fixture(scope="module")
 def zone():
+    """The repo's zone.json, loaded once."""
     return load_zone(ZONE_FILE)
 
 

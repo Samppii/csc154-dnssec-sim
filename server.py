@@ -45,6 +45,8 @@ def query_problem(query) -> str | None:
 
 # Limit: no cap on concurrent threads; fine for a localhost demo, add a BoundedSemaphore in process_request if exposed.
 class DNSServer(socketserver.ThreadingTCPServer):
+    """Threaded TCP server holding the zone and the signing key."""
+
     daemon_threads = True
     allow_reuse_address = True
 
@@ -69,6 +71,7 @@ class DNSServer(socketserver.ThreadingTCPServer):
             return error_response(query, "SERVFAIL", "internal server error")
 
     def answer(self, query) -> dict:
+        """Look up a well-formed query and sign the record, or return an unsigned error."""
         status, record = lookup(self.zone, query["name"], query["record_type"])
         if status != "SUCCESS":
             return error_response(query, status, ERRORS[status])
@@ -80,6 +83,7 @@ class DNSHandler(socketserver.BaseRequestHandler):
     """One thread per connection: one query in, one response out, then close."""
 
     def handle(self):
+        """Serve one exchange under a total connection deadline."""
         # A per-recv timeout alone lets a client trickle one byte at a time forever,
         # so also hang up when the whole connection runs past the deadline.
         self.request.settimeout(CONNECTION_TIMEOUT)
@@ -148,6 +152,7 @@ def setup_logging(path=LOG_FILE) -> logging.Logger:
 
 
 def startup_banner(host: str, port: int, key_id: str, validity: int) -> str:
+    """Startup text: address, key and a table of which response fields are signed."""
     return "\n".join([
         f"DNS server listening on {host}:{port}",
         f"  algorithm : {ALGORITHM}",
@@ -177,6 +182,7 @@ def _positive_int(text: str) -> int:
 
 
 def main(argv=None) -> None:
+    """CLI entry point: load the key and zone, then serve until Ctrl+C."""
     parser = argparse.ArgumentParser(description="Signed DNS server")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8053)

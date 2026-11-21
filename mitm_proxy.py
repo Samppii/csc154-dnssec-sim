@@ -101,6 +101,8 @@ class Tamperer:
 
 
 class MITMProxy(socketserver.ThreadingTCPServer):
+    """Threaded TCP server that relays to upstream and tampers with the replies."""
+
     daemon_threads = True
     allow_reuse_address = True
 
@@ -111,7 +113,10 @@ class MITMProxy(socketserver.ThreadingTCPServer):
 
 
 class ProxyHandler(socketserver.BaseRequestHandler):
+    """One connection: relay the query upstream, tamper with the reply, send it back."""
+
     def handle(self):
+        """Relay one query and reply. Any broken message just drops the connection."""
         self.request.settimeout(TIMEOUT)
         try:
             query = recv_msg(self.request)
@@ -131,11 +136,13 @@ class ProxyHandler(socketserver.BaseRequestHandler):
 
 
 def parse_upstream(text: str):
+    """Turn "HOST:PORT" or "PORT" into a (host, port) tuple, host defaulting to 127.0.0.1."""
     host, _, port = text.rpartition(":")
     return (host or "127.0.0.1", int(port))
 
 
 def main(argv=None) -> None:
+    """CLI entry point: start the proxy in the chosen mode and serve until Ctrl+C."""
     parser = argparse.ArgumentParser(description="MITM tamper proxy (attack demo)")
     parser.add_argument("--mode", required=True, choices=MODES)
     parser.add_argument("--listen", type=int, default=8054, help="port to listen on (127.0.0.1)")

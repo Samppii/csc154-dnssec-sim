@@ -8,6 +8,7 @@ NOW = ISSUED_AT + 10
 
 
 def signed_response(server_key, query, **sign_kwargs):
+    """A response whose rrsig comes from the real signer."""
     response = make_response(server_key, query)
     response["rrsig"] = sign_record(response["answer"], server_key, key_id(server_key.public_key()),
                                     **sign_kwargs)
