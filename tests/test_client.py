@@ -4,8 +4,10 @@ import threading
 
 import pytest
 
-from client import ask, parse_server
-from dnssec.protocol import ProtocolError
+import client
+from client import ask, parse_server, resolve
+from dnssec.protocol import ProtocolError, send_msg
+from mitm_proxy import MITMProxy
 from tests.test_server import running_server  # noqa: F401  (reused fixture)
 
 
@@ -80,3 +82,117 @@ def test_truncated_reply_raises_protocol_error():
 def test_server_hanging_up_without_reply_returns_none():
     _, response = ask(one_shot_server(None), "www.example.com", timeout=2)
     assert response is None
+
+
+# --------------------------------------------------------------------------- #
+# #15 full validation; the address is shown only if every check passes
+# --------------------------------------------------------------------------- #
+def run(name, record_type, server, anchor, **kwargs):
+    """resolve() with its output captured as a list of lines."""
+    lines = []
+    address = resolve(name, record_type, server, anchor, out=lines.append, **kwargs)
+    return address, lines
+
+
+@pytest.fixture
+def proxy(running_server):  # noqa: F811
+    """Start a MITM proxy in front of the running server; call it with a mode."""
+    started = []
+
+    def start(mode):
+        srv = MITMProxy(("127.0.0.1", 0), running_server.server_address, mode)
+        threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
+        started.append(srv)
+        return srv.server_address
+
+    yield start
+    for srv in started:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_valid_answer_shows_the_address_after_all_checks(running_server, trust_anchor):  # noqa: F811
+    address, lines = run("www.example.com", "A", running_server.server_address, trust_anchor)
+    assert address == "192.168.1.10"
+    checks = [line for line in lines if line.startswith("  ✅") or line.startswith("  ❌")]
+    assert len(checks) == 11 and all(line.startswith("  ✅") for line in checks)
+    assert lines[-1] == "  www.example.com A 192.168.1.10 (validated)"
+
+
+def test_unknown_name_shows_the_error_and_no_address(running_server, trust_anchor):  # noqa: F811
+    address, lines = run("nope.example.com", "A", running_server.server_address, trust_anchor)
+    assert address is None
+    assert "  ❌ server returned NXDOMAIN: name does not exist in zone" in lines
+    assert lines[-1] == "  no address returned"
+
+
+def test_tampered_answer_is_untrusted_and_the_forged_ip_is_never_printed(proxy, trust_anchor):
+    address, lines = run("www.example.com", "A", proxy("modify-ip"), trust_anchor)
+    assert address is None
+    assert lines[-1] == "  UNTRUSTED RESPONSE: invalid signature (data was modified), address NOT accepted"
+    assert not any("192.168.1.10" in line or "6.6.6.6" in line for line in lines)
+
+
+def test_unsigned_answer_is_untrusted(proxy, trust_anchor):
+    address, lines = run("www.example.com", "A", proxy("strip-signature"), trust_anchor)
+    assert address is None
+    assert "UNTRUSTED RESPONSE: unsigned response rejected" in lines[-1]
+
+
+def test_unreachable_server_is_a_clear_error_with_no_address(trust_anchor):
+    host, port = closed_port()
+    address, lines = run("www.example.com", "A", (host, port), trust_anchor, timeout=2)
+    assert address is None
+    assert lines[-1].startswith(f"  ERROR: no usable reply from {host}:{port}")
+    assert lines[-1].endswith(", no address")
+
+
+@pytest.mark.parametrize("reply", [None, b"\x00\x00\x00\x03abc", b"\x00\x00\x00\x10{}"])
+def test_broken_reply_is_a_clear_error_not_a_crash(reply, trust_anchor):
+    address, lines = run("www.example.com", "A", one_shot_server(reply), trust_anchor, timeout=2)
+    assert address is None
+    assert lines[-1].startswith("  ERROR: no usable reply")
+
+
+def test_reply_that_is_not_a_response_is_untrusted(trust_anchor):
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+        def serve():
+            conn, _ = listener.accept()
+            with conn:
+                conn.recv(65_536)
+                send_msg(conn, ["not", "a", "response"])
+        threading.Thread(target=serve, daemon=True).start()
+        address, lines = run("www.example.com", "A", listener.getsockname(), trust_anchor, timeout=2)
+    assert address is None
+    assert lines[-1] == "  UNTRUSTED RESPONSE: bad message type, address NOT accepted"
+
+
+# CLI
+def write_anchor(tmp_path, monkeypatch, anchor):
+    path = tmp_path / "trust_anchor.txt"
+    path.write_text(anchor + "\n", encoding="utf-8")
+    monkeypatch.setattr(client, "TRUST_ANCHOR", path)
+
+
+def test_cli_prints_the_validated_address(running_server, trust_anchor, tmp_path, monkeypatch, capsys):  # noqa: F811
+    write_anchor(tmp_path, monkeypatch, trust_anchor)
+    host, port = running_server.server_address
+    assert client.main(["www.example.com", "--server", f"{host}:{port}"]) == 0
+    assert "www.example.com A 192.168.1.10 (validated)" in capsys.readouterr().out
+
+
+def test_cli_exit_code_is_1_without_an_address(running_server, trust_anchor, tmp_path, monkeypatch):  # noqa: F811
+    write_anchor(tmp_path, monkeypatch, trust_anchor)
+    host, port = running_server.server_address
+    assert client.main(["nope.example.com", "--server", f"{host}:{port}"]) == 1
+
+
+def test_cli_without_trust_anchor_says_how_to_make_one(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(client, "TRUST_ANCHOR", tmp_path / "missing.txt")
+    assert client.main(["www.example.com"]) == 1
+    assert "python -m dnssec.keys" in capsys.readouterr().out
+
+
+def test_cli_needs_a_name():
+    with pytest.raises(SystemExit):
+        client.main([])

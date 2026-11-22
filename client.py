@@ -7,9 +7,13 @@ See docs/DESIGN.md sections 6 and 7.
 """
 from __future__ import annotations
 
+import argparse
 import socket
+import sys
 
-from dnssec.protocol import make_query, recv_msg, send_msg
+from dnssec.keys import TRUST_ANCHOR
+from dnssec.protocol import ProtocolError, make_query, recv_msg, send_msg
+from dnssec.validator import load_trust_anchor, validate_response
 
 TIMEOUT = 5  # seconds for connect and for each receive
 
@@ -30,3 +34,52 @@ def ask(server, name: str, record_type: str = "A", timeout: float = TIMEOUT):
     with socket.create_connection(server, timeout=timeout) as sock:
         send_msg(sock, query)
         return query, recv_msg(sock)
+
+
+def resolve(name: str, record_type: str, server, trust_anchor: str,
+            out=print, timeout: float = TIMEOUT) -> str | None:
+    """Query, validate and print every check. Returns the address only if all checks passed."""
+    out(f"{name} {record_type}")
+    try:
+        query, response = ask(server, name, record_type, timeout)
+        if response is None:
+            raise ProtocolError("server closed the connection without replying")
+    except (OSError, ProtocolError, ValueError, RecursionError) as exc:
+        out(f"  ERROR: no usable reply from {server[0]}:{server[1]} ({exc or type(exc).__name__}), no address")
+        return None
+
+    result = validate_response(response, query, trust_anchor)
+    for check in result.checks:
+        out(f"  {'✅' if check.passed else '❌'} {check.message}")
+    if result.ok:
+        out(f"  {name} {record_type} {result.address} (validated)")
+        return result.address
+    if result.checks[-1].name == "status":  # an honest error such as NXDOMAIN, not an attack
+        out("  no address returned")
+    else:
+        out(f"  UNTRUSTED RESPONSE: {result.reason}, address NOT accepted")
+    return None
+
+
+def main(argv=None) -> int:
+    """CLI entry point. Exit code 0 only if a validated address was shown."""
+    sys.stdout.reconfigure(errors="replace")  # consoles without emoji support must not crash the client
+    parser = argparse.ArgumentParser(description="DNSSEC-style validating DNS client")
+    parser.add_argument("name", nargs="?", help="domain name, e.g. www.example.com")
+    parser.add_argument("record_type", nargs="?", default="A", help="record type (default A)")
+    parser.add_argument("--server", type=parse_server, default=("127.0.0.1", 8053),
+                        help="server or MITM proxy as HOST:PORT or PORT (default 127.0.0.1:8053)")
+    args = parser.parse_args(argv)
+    if not args.name:
+        parser.error("NAME is required")
+
+    try:
+        anchor = load_trust_anchor(TRUST_ANCHOR)
+    except (OSError, ValueError) as exc:
+        print(f"ERROR: cannot load trust anchor {TRUST_ANCHOR} ({exc}). Run: python -m dnssec.keys")
+        return 1
+    return 0 if resolve(args.name, args.record_type, args.server, anchor) else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
