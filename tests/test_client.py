@@ -196,3 +196,58 @@ def test_cli_without_trust_anchor_says_how_to_make_one(tmp_path, monkeypatch, ca
 def test_cli_needs_a_name():
     with pytest.raises(SystemExit):
         client.main([])
+
+
+# --------------------------------------------------------------------------- #
+# #16 labels, interactive mode, several clients at once
+# --------------------------------------------------------------------------- #
+def test_label_goes_on_the_header_line(running_server, trust_anchor):  # noqa: F811
+    _, lines = run("www.example.com", "A", running_server.server_address, trust_anchor, label="alice")
+    assert lines[0] == "[alice] www.example.com A"
+
+
+def test_interactive_answers_each_line_until_quit(running_server, trust_anchor, monkeypatch):  # noqa: F811
+    typed = iter(["www.example.com", "", "mail.example.com A", "too many words here", "quit", "never.read"])
+    prompts = []
+    monkeypatch.setattr("builtins.input", lambda prompt: prompts.append(prompt) or next(typed))
+    lines = []
+    client.interactive(running_server.server_address, trust_anchor, label="bob", out=lines.append)
+    assert "  www.example.com A 192.168.1.10 (validated)" in lines
+    assert "  mail.example.com A 192.168.1.20 (validated)" in lines
+    assert "usage: NAME [TYPE], or quit" in lines
+    assert prompts == ["bob> "] * 5  # stopped at quit, never read the last line
+
+
+def test_interactive_ends_cleanly_on_end_of_input(running_server, trust_anchor, monkeypatch):  # noqa: F811
+    def no_more_input(prompt):
+        raise EOFError
+    monkeypatch.setattr("builtins.input", no_more_input)
+    client.interactive(running_server.server_address, trust_anchor, out=lambda line: None)
+
+
+def test_cli_interactive_with_label(running_server, trust_anchor, tmp_path, monkeypatch, capsys):  # noqa: F811
+    write_anchor(tmp_path, monkeypatch, trust_anchor)
+    typed = iter(["www.example.com", "exit"])
+    monkeypatch.setattr("builtins.input", lambda prompt: next(typed))
+    host, port = running_server.server_address
+    assert client.main(["--interactive", "--label", "bob", "--server", f"{host}:{port}"]) == 0
+    out = capsys.readouterr().out
+    assert "[bob] www.example.com A" in out and "192.168.1.10 (validated)" in out
+
+
+def test_two_labelled_clients_at_once_both_validate(running_server, trust_anchor):  # noqa: F811
+    results = {}
+    start = threading.Barrier(2)
+
+    def client_thread(label, name):
+        start.wait()
+        results[label] = run(name, "A", running_server.server_address, trust_anchor, label=label)
+
+    threads = [threading.Thread(target=client_thread, args=args)
+               for args in (("alice", "www.example.com"), ("bob", "mail.example.com"))]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=10)
+    assert results["alice"][0] == "192.168.1.10" and results["alice"][1][0].startswith("[alice]")
+    assert results["bob"][0] == "192.168.1.20" and results["bob"][1][0].startswith("[bob]")

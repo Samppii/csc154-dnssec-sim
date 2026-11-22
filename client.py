@@ -36,10 +36,10 @@ def ask(server, name: str, record_type: str = "A", timeout: float = TIMEOUT):
         return query, recv_msg(sock)
 
 
-def resolve(name: str, record_type: str, server, trust_anchor: str,
+def resolve(name: str, record_type: str, server, trust_anchor: str, label: str | None = None,
             out=print, timeout: float = TIMEOUT) -> str | None:
     """Query, validate and print every check. Returns the address only if all checks passed."""
-    out(f"{name} {record_type}")
+    out(f"[{label}] {name} {record_type}" if label else f"{name} {record_type}")
     try:
         query, response = ask(server, name, record_type, timeout)
         if response is None:
@@ -61,6 +61,25 @@ def resolve(name: str, record_type: str, server, trust_anchor: str,
     return None
 
 
+def interactive(server, trust_anchor: str, label: str | None = None, out=print) -> None:
+    """Read "NAME [TYPE]" lines and resolve each one until quit, exit or end of input."""
+    prompt = f"{label}> " if label else "> "
+    while True:
+        try:
+            words = input(prompt).split()
+        except (EOFError, KeyboardInterrupt):
+            out("")
+            return
+        if not words:
+            continue
+        if words[0].lower() in ("quit", "exit"):
+            return
+        if len(words) > 2:
+            out("usage: NAME [TYPE], or quit")
+            continue
+        resolve(words[0], words[1] if len(words) == 2 else "A", server, trust_anchor, label, out)
+
+
 def main(argv=None) -> int:
     """CLI entry point. Exit code 0 only if a validated address was shown."""
     sys.stdout.reconfigure(errors="replace")  # consoles without emoji support must not crash the client
@@ -69,16 +88,21 @@ def main(argv=None) -> int:
     parser.add_argument("record_type", nargs="?", default="A", help="record type (default A)")
     parser.add_argument("--server", type=parse_server, default=("127.0.0.1", 8053),
                         help="server or MITM proxy as HOST:PORT or PORT (default 127.0.0.1:8053)")
+    parser.add_argument("--label", help="name shown on each answer, e.g. alice (handy with two terminals)")
+    parser.add_argument("--interactive", action="store_true", help="keep asking for NAME [TYPE] lines")
     args = parser.parse_args(argv)
-    if not args.name:
-        parser.error("NAME is required")
+    if not args.name and not args.interactive:
+        parser.error("NAME is required unless --interactive is given")
 
     try:
         anchor = load_trust_anchor(TRUST_ANCHOR)
     except (OSError, ValueError) as exc:
         print(f"ERROR: cannot load trust anchor {TRUST_ANCHOR} ({exc}). Run: python -m dnssec.keys")
         return 1
-    return 0 if resolve(args.name, args.record_type, args.server, anchor) else 1
+    if args.interactive:
+        interactive(args.server, anchor, args.label)
+        return 0
+    return 0 if resolve(args.name, args.record_type, args.server, anchor, args.label) else 1
 
 
 if __name__ == "__main__":
