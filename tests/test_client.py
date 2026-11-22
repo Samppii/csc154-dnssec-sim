@@ -6,7 +6,7 @@ import pytest
 
 import client
 from client import ask, parse_server, resolve
-from dnssec.protocol import ProtocolError, send_msg
+from dnssec.protocol import ProtocolError, error_response, recv_msg, send_msg
 from mitm_proxy import MITMProxy
 from tests.test_server import running_server  # noqa: F401  (reused fixture)
 
@@ -154,17 +154,30 @@ def test_broken_reply_is_a_clear_error_not_a_crash(reply, trust_anchor):
     assert lines[-1].startswith("  ERROR: no usable reply")
 
 
-def test_reply_that_is_not_a_response_is_untrusted(trust_anchor):
+def run_against_fake_server(build_reply, trust_anchor):
+    """Run resolve() against a one-shot server whose reply is build_reply(query)."""
     with socket.create_server(("127.0.0.1", 0)) as listener:
         def serve():
             conn, _ = listener.accept()
             with conn:
-                conn.recv(65_536)
-                send_msg(conn, ["not", "a", "response"])
+                send_msg(conn, build_reply(recv_msg(conn)))
         threading.Thread(target=serve, daemon=True).start()
-        address, lines = run("www.example.com", "A", listener.getsockname(), trust_anchor, timeout=2)
+        return run("www.example.com", "A", listener.getsockname(), trust_anchor, timeout=2)
+
+
+def test_reply_that_is_not_a_response_is_untrusted(trust_anchor):
+    address, lines = run_against_fake_server(lambda query: ["not", "a", "response"], trust_anchor)
     assert address is None
     assert lines[-1] == "  UNTRUSTED RESPONSE: bad message type, address NOT accepted"
+
+
+def test_unknown_status_is_untrusted_not_an_honest_error(trust_anchor):
+    """Only NXDOMAIN, NOTIMP, FORMERR and SERVFAIL are honest errors; anything else is tampering."""
+    def hacked(query):
+        return {**error_response(query, "NXDOMAIN", "x"), "status": "HACKED"}
+    address, lines = run_against_fake_server(hacked, trust_anchor)
+    assert address is None
+    assert lines[-1] == "  UNTRUSTED RESPONSE: server returned HACKED: x, address NOT accepted"
 
 
 # CLI

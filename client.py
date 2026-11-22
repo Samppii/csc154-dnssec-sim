@@ -16,6 +16,7 @@ from dnssec.protocol import ProtocolError, make_query, recv_msg, send_msg
 from dnssec.validator import load_trust_anchor, validate_response
 
 TIMEOUT = 5  # seconds for connect and for each receive
+HONEST_ERRORS = {"NXDOMAIN", "NOTIMP", "FORMERR", "SERVFAIL"}  # documented in docs/DESIGN.md 4.3
 
 
 def parse_server(text: str):
@@ -54,7 +55,7 @@ def resolve(name: str, record_type: str, server, trust_anchor: str, label: str |
     if result.ok:
         out(f"  {name} {record_type} {result.address} (validated)")
         return result.address
-    if result.checks[-1].name == "status":  # an honest error such as NXDOMAIN, not an attack
+    if result.checks[-1].name == "status" and result.status in HONEST_ERRORS:  # not an attack
         out("  no address returned")
     else:
         out(f"  UNTRUSTED RESPONSE: {result.reason}, address NOT accepted")
