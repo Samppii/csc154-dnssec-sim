@@ -49,6 +49,7 @@ class DNSServer(socketserver.ThreadingTCPServer):
 
     daemon_threads = True
     allow_reuse_address = True
+    request_queue_size = 64  # room for bursts of clients; the default of 5 resets connections
 
     def __init__(self, address, zone: dict, private_key, validity: int = DEFAULT_VALIDITY):
         super().__init__(address, DNSHandler)
