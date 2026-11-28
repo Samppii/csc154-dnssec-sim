@@ -105,6 +105,7 @@ class MITMProxy(socketserver.ThreadingTCPServer):
 
     daemon_threads = True
     allow_reuse_address = True
+    request_queue_size = 64  # room for bursts of clients; the default of 5 resets connections
 
     def __init__(self, listen, upstream, mode: str):
         super().__init__(listen, ProxyHandler)
@@ -127,6 +128,8 @@ class ProxyHandler(socketserver.BaseRequestHandler):
                 response = recv_msg(up)
             if response is None:
                 return
+            if not isinstance(response, dict):  # not a DNS message (some Pythons parse absurd nesting fine)
+                raise ValueError("upstream reply is not a JSON object")
             response, note = self.server.tamper(response)
             print(f"[MITM] {note}", flush=True)
             send_msg(self.request, response)

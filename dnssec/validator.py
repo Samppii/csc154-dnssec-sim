@@ -73,12 +73,15 @@ class Check:
 
 @dataclass
 class ValidationResult:
+    """Outcome of validate_response(): every check run, the server status, and the address if trusted."""
+
     checks: list[Check] = field(default_factory=list)
     status: str | None = None
     address: str | None = None  # set only when every check passed
 
     @property
     def ok(self) -> bool:
+        """True only when an address was accepted and every check passed."""
         return self.address is not None and all(c.passed for c in self.checks)
 
     @property

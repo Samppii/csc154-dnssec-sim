@@ -315,5 +315,3 @@ python client.py www.example.com --server 127.0.0.1:8055
 **`ERROR: no usable reply`:** the server (or proxy) is not running, or is on a different port than `--server`.
 
 **Check marks show as `?`:** the terminal cannot display emoji. The checks still run the same way.
-
-**Two tests fail on Windows:** `test_private_key_is_owner_only` and `test_force_over_world_readable_file_is_never_readable_by_others` in `tests/test_keys.py` check Unix file permissions (`0600`), which Windows does not have. All other tests pass.

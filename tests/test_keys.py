@@ -1,4 +1,7 @@
 """Key generation, loading, file permissions and the keys CLI."""
+import os
+
+import pytest
 from cryptography.hazmat.primitives import serialization
 
 from dnssec import keys
@@ -32,6 +35,7 @@ def test_private_key_is_encrypted_when_password_given(tmp_path):
     assert keys.load_or_create(keys_dir, anchor, password="hunter2") is not None
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows has no Unix file permission bits")
 def test_private_key_is_owner_only(tmp_path):
     keys_dir, anchor = paths(tmp_path)
     keys.load_or_create(keys_dir, anchor, password=None)
@@ -67,6 +71,7 @@ def test_cli_force_makes_a_new_key(tmp_path, monkeypatch):
     assert load_trust_anchor(tmp_path / "trust_anchor.txt") != before
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows has no Unix file permission bits")
 def test_force_over_world_readable_file_is_never_readable_by_others(tmp_path, monkeypatch):
     keys_dir, anchor = paths(tmp_path)
     keys_dir.mkdir()
